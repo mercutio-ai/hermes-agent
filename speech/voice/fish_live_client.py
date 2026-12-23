@@ -89,13 +89,18 @@ def check_requirements(voice_cfg: Any, *, require_local_audio: bool = True,
         return False, f"no local audio: {exc}"
     if not check_credential:
         return True, ""
+    # The Python client connects with the profile's API key directly (a classic FISH_API_KEY
+    # carries realtime:write), so the Desktop-oriented status (mint key only) is not used here.
+    voice = voice_cfg if isinstance(voice_cfg, dict) else {}
     try:
-        status = fish_live.fish_live_status(voice_cfg if isinstance(voice_cfg, dict) else {})
+        fish_live.direct_connection(voice)
+    except MissingLiveCredential as exc:
+        return False, str(exc)
+    except ValueError as exc:
+        return False, str(exc)
     except Exception as exc:  # a readiness probe reports a broken credential store, never raises
         logger.debug("Fish Realtime readiness check failed", exc_info=True)
         return False, f"Fish Audio credential check failed: {exc}"
-    if not status.get("available"):
-        return False, str(status.get("reason") or "Fish Audio API key missing for Realtime voice")
     return True, ""
 
 

@@ -20,7 +20,7 @@ from speech.voice.live_policy import DEFAULT_GREETING, LIVE_PERSONA, MissingLive
 
 _KEYS = {"gpt-live": "sk-openai-test", "grok-live": "xai-test-key", "gemini-live": "AIza" + "x" * 30,
          "elevenlabs-live": "sk_eleven_test", "fish-live": "fish-test-key"}
-_ENGINES = ["gpt-live", "grok-live", "gemini-live", "elevenlabs-live", "fish-live"]
+_ENGINES = list(_KEYS)
 _HANDOFF_TOOLS = ["ask_hermes", "steer_hermes", "cancel_hermes"]
 
 
@@ -87,7 +87,7 @@ def vendor(monkeypatch):
 
     def fish(req, timeout=0):
         sent["fish-live"] = json.loads(req.data)
-        return _Resp({"token": "ek-fish-ephemeral"})
+        return _Resp({"token": "ek-fish-test"})
 
     monkeypatch.setattr(live, "open_credentialed_url", openai)
     monkeypatch.setattr(grok_live, "open_credentialed_url", xai)
@@ -108,8 +108,9 @@ def _use_config(monkeypatch, voice):
     ({"gpt-live", "grok-live", "gemini-live"}, "gpt-live"),
     ({"grok-live", "gemini-live"}, "grok-live"),
     ({"gemini-live"}, "gemini-live"),
-    # ElevenLabs is opt-in: a TTS key alone must never start billed live calls under auto.
+    # A TTS key alone must never start billed live calls under auto.
     ({"elevenlabs-live"}, "chained"),
+    ({"fish-live"}, "chained"),
     (set(), "chained"),
 ])
 def test_auto_mounts_the_first_engine_with_a_key(keys, available, expected):
@@ -321,6 +322,8 @@ _KEY_REFUSALS = {
     "elevenlabs-live": (401, {"detail": {"type": "authentication_error", "code": "unauthorized",
                                          "message": "Invalid API key", "status": "invalid_api_key"}},
                         "ElevenLabs", "Invalid API key", "ELEVENLABS_API_KEY"),
+    "fish-live": (401, {"status": 401, "message": "Invalid API key"},
+                  "Fish Audio", "Invalid API key", "FISH_REALTIME_API_KEY"),
 }
 
 
@@ -334,6 +337,7 @@ def test_a_rejected_api_key_says_so_with_the_vendors_reason_and_where_to_replace
 
     for module in (live, grok_live, gemini_live, elevenlabs_live):
         monkeypatch.setattr(module, "open_credentialed_url", refuse)
+    monkeypatch.setattr(fish_live, "open_tls_or_loopback_url", refuse)
     keys.available = {engine}
     _use_config(monkeypatch, {"gpt_live": {"auth": "api_key"}})
 
@@ -342,7 +346,11 @@ def test_a_rejected_api_key_says_so_with_the_vendors_reason_and_where_to_replace
 
     message = str(err.value)
     assert f"{vendor_name} rejected the API key ({status}: {reason})" in message
-    assert f"Replace your {vendor_name} API key ({env}) in Settings → Providers → API keys." in message
+    if engine == "fish-live":
+        assert "Settings → Voice" in message and env not in message
+    else:
+        page = "Tools & Keys" if engine == "elevenlabs-live" else "Providers → API keys"
+        assert f"Replace your {vendor_name} API key ({env}) in Settings → {page}." in message
     assert "{" not in message and '"' not in message
 
 
@@ -366,7 +374,7 @@ def test_a_rejected_key_names_the_env_var_it_was_read_from(monkeypatch):
         create_live_session(LiveSessionRequest(engine="gpt-live", sdp="v=0 offer\r\n"))
 
     assert err.value.key == "VOICE_TOOLS_OPENAI_KEY"
-    assert "Replace your OpenAI API key (VOICE_TOOLS_OPENAI_KEY) in Settings" in str(err.value)
+    assert "Replace your OpenAI API key (VOICE_TOOLS_OPENAI_KEY) in Settings → Tools & Keys." in str(err.value)
 
 
 @pytest.mark.parametrize("body, key_advice", [

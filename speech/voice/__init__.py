@@ -3,8 +3,8 @@
 - ``mode``: push-to-talk capture and playback.
 - ``live_engines``: the live (speech-to-speech) engine table, ``auto`` resolution, status and sessions.
 - ``live_policy``: the persona, delegation policy, hand-off tools and greeting every live engine shares.
-- ``live`` / ``grok_live`` / ``gemini_live`` / ``elevenlabs_live`` / ``fish_live``: the GPT-Live,
-  Grok Voice, Gemini Live, ElevenLabs Realtime and Fish Audio Realtime engines.
+- ``live`` / ``grok_live`` / ``gemini_live`` / ``elevenlabs_live`` / ``fish_live``: the GPT-Live, Grok Voice,
+  Gemini Live, ElevenLabs Realtime and Fish Audio Realtime engines.
 - ``client_config``: the resolver behind ``/api/audio/voice-config``.
 - ``grok_live_client`` / ``fish_live_client``: the Python clients of Grok Voice and Fish Realtime
   for the CLI and Discord voice channels.

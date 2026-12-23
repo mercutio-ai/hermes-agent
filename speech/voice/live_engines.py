@@ -3,9 +3,8 @@
 ``voice.voice_chat_mode`` picks how the Desktop voice conversation is wired:
 
 * ``chained`` — STT → Hermes turn → TTS;
-* ``gpt-live`` / ``grok-live`` / ``gemini-live`` / ``elevenlabs-live`` / ``fish-live`` — one
-  full-duplex vendor voice model (the "mouth") holds the conversation and delegates real work to
-  Hermes (the "brain");
+* ``gpt-live`` / ``grok-live`` / ``gemini-live`` / ``elevenlabs-live`` / ``fish-live`` — one full-duplex vendor
+  voice model (the "mouth") holds the conversation and delegates real work to Hermes (the "brain");
 * ``auto`` (the default for new configs) — the first engine in ``AUTO_ORDER`` whose credential
   resolves for the talked-to profile, else ``chained``.
 
@@ -88,9 +87,7 @@ LIVE_ENGINES: dict[str, LiveEngine] = {
                    fish_live.fish_live_status, _fish_live_session),
     )
 }
-# Auto picks the first engine the profile can start. ElevenLabs and Fish Realtime are opt-in
-# only: their keys are the ones many profiles already hold for TTS/STT, and auto must not start
-# billing call minutes on them.
+# ElevenLabs and Fish require explicit selection before billing live calls.
 # GPT-Live goes first and is ready on a Nous account with paid access alone (``live_auth``: Nous
 # credits last under ``voice.gpt_live.auth: auto``), so signing in to Nous makes calls live.
 AUTO_ORDER = ("gpt-live", "grok-live", "gemini-live")
