@@ -1,9 +1,10 @@
-"""Grok Voice calls in a platform's voice channels: one live session per guild, per adapter.
+"""Live voice calls in a platform's voice channels: one live session per guild, per adapter.
 
-The gateway injects a ``GrokVoiceCalls`` into each adapter that offers a ``voice_call_transport``
-(``_bind_voice_input_callback``), so the platform plugin never imports the voice engine. The
-transport is the platform's side of the call (Discord: ``plugins/platforms/discord/voice/
-grok_voice.py``) and provides:
+The gateway injects a ``LiveVoiceCalls`` into each adapter that offers a ``voice_call_transport``
+(``_bind_voice_input_callback``), so the platform plugin never imports a voice engine. Two
+engines can drive voice channels: Grok Voice (``voice.grok_live.discord``) and Fish Audio
+Realtime (``voice.fish_live.discord``). The transport is the platform's side of the call
+(Discord: ``plugins/platforms/discord/voice/grok_voice.py``) and provides:
 
 - ``open_mic(guild_id, on_frame)``: a microphone (``close()``) the adapter feeds with the channel's
   mixed receive stream; ``open_speaker(guild_id)``: a playout sink on the guild's mixer.
@@ -13,13 +14,13 @@ grok_voice.py``) and provides:
 - ``human_count(guild_id)``, ``bot_name()``, ``touch(guild_id)`` (reset the inactivity timeout,
   on the loop), ``post_line(guild_id, text)`` (coroutine: the bound text channel), ``forget(guild_id)``.
 
-With ``voice.grok_live.discord: true`` the adapter's ``/voice join`` starts a ``GrokVoiceSession``
-on it. The voice converses in the channel; its hand-off tool calls go to the gateway, which runs
-them as turns in the bound text channel's session (``mixin.py``). In a crowded channel (2+ humans
-by default) a hand-off counts only when the utterance that caused it started or ended with a wake
-name (``speech.voice.wake_gate``).
+With ``voice.grok_live.discord: true`` (or ``voice.fish_live.discord: true``) the adapter's
+``/voice join`` starts the engine's Python session on it. The voice converses in the channel; its
+hand-off tool calls go to the gateway, which runs them as turns in the bound text channel's
+session (``mixin.py``). In a crowded channel (2+ humans by default) a hand-off counts only when
+the utterance that caused it started or ended with a wake name (``speech.voice.wake_gate``).
 
-From Jaaneek's Discord realtime voice in #163685.
+From Jaaneek's Discord realtime voice in #163685; engine-neutral for Fish Realtime.
 """
 
 from __future__ import annotations
@@ -28,12 +29,13 @@ import asyncio
 import json
 import logging
 import time
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from typing import Any, Callable, Optional
 
 from agent.i18n import t
 from hermes_cli.config import load_config_readonly
-from speech.voice.grok_live_client import GrokVoiceSession, GrokVoiceSurfaceConfig, load_surface_config
+from speech.voice.fish_live_client import FishVoiceSession, load_surface_config as load_fish_surface_config
+from speech.voice.grok_live_client import GrokVoiceSession, load_surface_config
 from speech.voice.live_delegation import ASK_TOOL
 from speech.voice.wake_gate import apply_wake_gate, default_wake_names, wake_gate_active
 
@@ -47,20 +49,39 @@ _NOT_ADDRESSED = {"status": "ignored", "note": "The user was not addressing you.
 
 FunctionCallSink = Callable[[int, str, str, str], None]
 
+# Engine id -> (surface config loader, Python session class). Order is the precedence when more
+# than one engine has discord enabled: Grok Voice first (existing behaviour).
+_ENGINES: tuple[tuple[str, Callable[[Any], Any], Callable[..., Any]], ...] = (
+    ("grok-live", load_surface_config, GrokVoiceSession),
+    ("fish-live", load_fish_surface_config, FishVoiceSession),
+)
 
-def voice_channel_config(voice_cfg: Any) -> Optional[GrokVoiceSurfaceConfig]:
-    """The surface config when Grok Voice is on for voice channels, else None.
 
-    Two overrides: ``full_duplex`` (the receive path never carries the bot's own audio, so there is
-    no echo to gate and users can barge in naturally) and no idle pause (the channel inactivity
-    timeout already disconnects idle calls; a silent disarm would look like a deaf bot).
+@dataclass(frozen=True)
+class VoiceChannelCallConfig:
+    """The engine selected for voice channels and its surface config."""
+
+    engine: str
+    surface: Any
+
+
+def voice_channel_config(voice_cfg: Any) -> Optional[VoiceChannelCallConfig]:
+    """The engine and surface config when a live engine is on for voice channels, else None.
+
+    Two overrides on the surface config: ``full_duplex`` (the receive path never carries the
+    bot's own audio, so there is no echo to gate and users can barge in naturally) and no idle
+    pause (the channel inactivity timeout already disconnects idle calls; a silent disarm would
+    look like a deaf bot).
     """
-    cfg = load_surface_config(voice_cfg)
-    return replace(cfg, full_duplex=True, idle_pause_seconds=0.0) if cfg.discord else None
+    for engine, load, _session in _ENGINES:
+        cfg = load(voice_cfg)
+        if cfg.discord:
+            return VoiceChannelCallConfig(engine, replace(cfg, full_duplex=True, idle_pause_seconds=0.0))
+    return None
 
 
-class GrokVoiceCalls:
-    """Per-guild Grok Voice sessions for one adapter (one bot under multiplexing)."""
+class LiveVoiceCalls:
+    """Per-guild live voice sessions for one adapter (one bot under multiplexing)."""
 
     def __init__(self, transport: Any, on_function_call: FunctionCallSink):
         self.transport = transport
@@ -78,9 +99,10 @@ class GrokVoiceCalls:
         self._pending_asks: dict[tuple[int, str], tuple[str, str, str, int]] = {}  # -> (name, call_id, args, speaker)
 
     @staticmethod
-    def load_config() -> Optional[GrokVoiceSurfaceConfig]:
+    def load_config() -> Optional[VoiceChannelCallConfig]:
         """This profile's effective voice-channel config (managed layer and ``${VAR}`` expansion
-        included), or None when Grok Voice is off there (file I/O: call it off the event loop)."""
+        included), or None when no live engine is on for voice channels (file I/O: call it off
+        the event loop)."""
         return voice_channel_config((load_config_readonly() or {}).get("voice"))
 
     def session(self, guild_id: int):
@@ -90,17 +112,20 @@ class GrokVoiceCalls:
     def has_session(self, guild_id: int) -> bool:
         return guild_id in self._sessions
 
-    def start(self, guild_id: int, cfg: GrokVoiceSurfaceConfig) -> bool:
+    def start(self, guild_id: int, call_cfg: VoiceChannelCallConfig) -> bool:
         """Start a session wired to this guild's call (on the event loop). Best-effort: a failure
         logs and returns False so the classic silence-detection + STT pipeline keeps working."""
         transport = self.transport
+        engine = getattr(call_cfg, "engine", "grok-live")
+        cfg = call_cfg.surface if isinstance(call_cfg, VoiceChannelCallConfig) else call_cfg
+        session_cls = next((cls for name, _load, cls in _ENGINES if name == engine), GrokVoiceSession)
         try:
             loop = asyncio.get_running_loop()
             # A re-join after the voice client dropped replaces the session; stop the old one
             # first or its threads, socket and callbacks keep running for this guild.
             if guild_id in self._sessions:
                 self.stop(guild_id)
-            session = GrokVoiceSession(
+            session = session_cls(
                 cfg,
                 on_transcript=lambda text, utterance: asyncio.run_coroutine_threadsafe(
                     self._on_transcript(guild_id, text, utterance), loop),
@@ -116,10 +141,10 @@ class GrokVoiceCalls:
             self._sessions[guild_id] = session
             session.start()
             session.set_armed(True)
-            logger.info("Grok Voice session started (guild=%d)", guild_id)
+            logger.info("%s session started (guild=%d)", engine, guild_id)
             return True
         except Exception:
-            logger.warning("Grok Voice failed to start (guild=%d)", guild_id, exc_info=True)
+            logger.warning("%s failed to start (guild=%d)", engine, guild_id, exc_info=True)
             self.stop(guild_id)
             return False
 
@@ -140,7 +165,7 @@ class GrokVoiceCalls:
             try:
                 session.stop()
             except Exception:
-                logger.debug("Grok Voice session stop failed", exc_info=True)
+                logger.debug("live voice session stop failed", exc_info=True)
 
     def speaker_id(self, guild_id: int) -> int:
         """Who a hand-off's turn is attributed to: the speaker of the utterance that caused it
@@ -161,9 +186,9 @@ class GrokVoiceCalls:
 
     def _on_state(self, guild_id: int, state: str, detail: str, loop) -> None:
         if state != "dead":
-            logger.info("Grok Voice %s (guild=%d) %s", state, guild_id, detail)
+            logger.info("live voice %s (guild=%d) %s", state, guild_id, detail)
             return
-        logger.warning("Grok Voice session died (guild=%d): %s; falling back to classic transcription",
+        logger.warning("live voice session died (guild=%d): %s; falling back to classic transcription",
                        guild_id, detail)
         asyncio.run_coroutine_threadsafe(
             self.transport.post_line(guild_id, t("platform.discord.voice.realtime_lost")), loop)
@@ -202,7 +227,7 @@ class GrokVoiceCalls:
         try:
             self._on_function_call(guild_id, name, call_id, args_json)
         except Exception:
-            logger.warning("Grok Voice hand-off dispatch failed", exc_info=True)
+            logger.warning("live voice hand-off dispatch failed", exc_info=True)
         finally:
             self._dispatch_speaker.pop(guild_id, None)
 
@@ -261,7 +286,7 @@ class GrokVoiceCalls:
             self._wake_decisions[(guild_id, utterance)] = (accepted, now)
             pending = self._pending_asks.pop((guild_id, utterance), None)
         if not accepted:
-            logger.info("Grok Voice ignored an utterance without a wake name (guild=%d, %d chars)",
+            logger.info("live voice ignored an utterance without a wake name (guild=%d, %d chars)",
                         guild_id, len(transcript))
             session = self.session(guild_id)
             # Only the latest utterance's reply is the one in flight: a late transcript of an
@@ -275,4 +300,7 @@ class GrokVoiceCalls:
             self._fire(guild_id, *pending)
 
 
-__all__ = ["GrokVoiceCalls", "voice_channel_config"]
+# Back-compat name: the call owner was Grok-only before Fish Realtime reused it.
+GrokVoiceCalls = LiveVoiceCalls
+
+__all__ = ["GrokVoiceCalls", "LiveVoiceCalls", "VoiceChannelCallConfig", "voice_channel_config"]

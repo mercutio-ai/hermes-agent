@@ -83,6 +83,29 @@ VOICE_DEFAULTS = {
         "instructions": "",
         # optional "api_key" overrides ELEVENLABS_API_KEY for this mode only
     },
+    "fish_live": {
+        # Fish Audio Realtime (realtime-1-mini) speech-to-speech, OpenAI Realtime GA protocol;
+        # billed $1.20 per session hour (connected time, including silence); never picked by auto.
+        "voice": "",  # Fish voice ID (32 lowercase hex); blank uses Reese
+        "language": "auto",  # auto or a BCP-47 language tag
+        # Extra sentences appended to the Fish Realtime persona (tone, pacing, language).
+        "instructions": "",
+        # Microphone policy while the voice speaks (CLI/Discord): false mutes the mic so open
+        # speakers cannot feed it its own words; true keeps it hot for barge-in (wear headphones).
+        "full_duplex": False,
+        # CLI: pause listening after this many silent seconds (a hot mic streams metered audio);
+        # 0 disables.
+        "idle_pause_seconds": 120,
+        # Also run Fish Realtime in Discord voice channels (/voice join).
+        "discord": False,
+        # Discord crowded rooms: an utterance must start or end with a wake name; "auto" = only
+        # while 2+ humans are in the channel.
+        "require_wake_name": "auto",
+        "wake_names": [],  # extra 1-2 word names (max 16)
+        # Also post hand-off replies to the bound Discord text channel (default voice-only).
+        "discord_text_mirror": False,
+        # optional "api_key" overrides FISH_REALTIME_API_KEY / FISH_API_KEY for this mode only
+    },
     "record_key": "ctrl+b",
     "submit_mode": "direct",  # TUI: direct submits immediately; draft = editable transcript
     "max_recording_seconds": 120,

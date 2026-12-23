@@ -113,10 +113,17 @@ class CLIVoiceRealtimeMixin:
     # ── Grok Voice (speech/voice/grok_live_client.py owns the session) ────
     # While the session is alive it owns the mic: the classic recorder and RMS listener must not run.
 
+    def _voice_realtime_engine(self) -> Optional[str]:
+        """The Python live engine ``voice.voice_chat_mode`` selects (``grok-live`` or
+        ``fish-live``), or None for chained/auto/unreadable. ``auto`` stays on the chained
+        pipeline in the CLI, so an upgrade never starts a metered live call."""
+        from speech.voice.live_engines import normalize_voice_chat_mode
+        mode = normalize_voice_chat_mode(_config_section("voice").get("voice_chat_mode"))
+        return mode if mode in ("grok-live", "fish-live") else None
+
     def _voice_realtime_config_enabled(self) -> bool:
-        """True when ``voice.voice_chat_mode`` is ``grok-live`` (unreadable config → off)."""
-        from speech.voice.grok_live_client import cli_grok_voice_selected
-        return cli_grok_voice_selected(_config_section("voice"))
+        """True when ``voice.voice_chat_mode`` names a Python live engine (unreadable → off)."""
+        return self._voice_realtime_engine() is not None
 
     # The predicates below are hooks on shared CLI paths (chat turn, stream, TUI keys); like the
     # rest of cli_voice_mixin they tolerate a HermesCLI built without __init__.
@@ -151,10 +158,21 @@ class CLIVoiceRealtimeMixin:
                 return True
             if self._voice_rt_failed:
                 return False
-            from speech.voice.grok_live_client import GrokVoiceError, GrokVoiceSession, load_surface_config
             from speech.voice.live_delegation import LiveDelegationController
             voice_cfg = _config_section("voice")
-            rt_cfg = load_surface_config(voice_cfg)
+            if self._voice_realtime_engine() == "fish-live":
+                from speech.voice.fish_live_client import (
+                    FishVoiceError as RealtimeVoiceError,
+                    FishVoiceSession as RealtimeVoiceSession,
+                    load_surface_config as load_realtime_surface_config,
+                )
+            else:
+                from speech.voice.grok_live_client import (
+                    GrokVoiceError as RealtimeVoiceError,
+                    GrokVoiceSession as RealtimeVoiceSession,
+                    load_surface_config as load_realtime_surface_config,
+                )
+            rt_cfg = load_realtime_surface_config(voice_cfg)
             try:
                 self._voice_rt_barge_grace_s = max(
                     0.0, float(voice_cfg.get("barge_in_grace_seconds", 0.5))
@@ -167,7 +185,7 @@ class CLIVoiceRealtimeMixin:
             # an old session's late failure must never stop or pause the one that replaced it.
             generation = getattr(self, "_voice_rt_generation", 0)
             own = self._voice_realtime_for_call(generation)
-            sess = GrokVoiceSession(
+            sess = RealtimeVoiceSession(
                 rt_cfg,
                 on_transcript=own(self._voice_realtime_on_transcript),
                 on_reply_text=own(self._voice_realtime_on_reply_text),
@@ -183,7 +201,7 @@ class CLIVoiceRealtimeMixin:
                 sess, _CLIVoiceTurnRunner(self), on_event=self._voice_realtime_on_supervisor_event)
             try:
                 sess.start()
-            except GrokVoiceError as e:
+            except RealtimeVoiceError as e:
                 self._voice_rt_failed = True
                 _cprint(f"\n{_DIM}{t('cli.voice.realtime.start_failed', error=e)}{_RST}")
                 return False
@@ -469,7 +487,10 @@ class CLIVoiceRealtimeMixin:
         if not self._voice_realtime_config_enabled():
             return False
         _cprint, _DIM, _ACCENT, _RST = _ui()
-        from speech.voice.grok_live_client import check_requirements
+        if self._voice_realtime_engine() == "fish-live":
+            from speech.voice.fish_live_client import check_requirements
+        else:
+            from speech.voice.grok_live_client import check_requirements
         ok, detail = check_requirements(_config_section("voice"))
         if not ok:
             _cprint(f"\n{_DIM}{t('cli.voice.realtime.configured_unavailable', detail=detail)}{_RST}")

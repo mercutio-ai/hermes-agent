@@ -13,14 +13,14 @@ import urllib.error
 
 import pytest
 
-from speech.voice import elevenlabs_live, gemini_live, grok_live, live, live_engines, live_policy
+from speech.voice import elevenlabs_live, fish_live, gemini_live, grok_live, live, live_engines, live_policy
 from speech.voice.live_engines import LiveSessionRequest, create_live_session, resolve_voice_live_status
 from speech.voice import live_auth
 from speech.voice.live_policy import DEFAULT_GREETING, LIVE_PERSONA, MissingLiveCredential
 
 _KEYS = {"gpt-live": "sk-openai-test", "grok-live": "xai-test-key", "gemini-live": "AIza" + "x" * 30,
-         "elevenlabs-live": "sk_eleven_test"}
-_ENGINES = ["gpt-live", "grok-live", "gemini-live", "elevenlabs-live"]
+         "elevenlabs-live": "sk_eleven_test", "fish-live": "fish-test-key"}
+_ENGINES = ["gpt-live", "grok-live", "gemini-live", "elevenlabs-live", "fish-live"]
 _HANDOFF_TOOLS = ["ask_hermes", "steer_hermes", "cancel_hermes"]
 
 
@@ -59,6 +59,7 @@ def keys(monkeypatch):
     monkeypatch.setattr(gemini_live, "resolve_gemini_live_api_key",
                         lambda _s=None: (key_for("gemini-live"), "GEMINI_API_KEY"))
     monkeypatch.setattr(elevenlabs_live, "_api_key", lambda _s: key_for("elevenlabs-live"))
+    monkeypatch.setattr(fish_live, "_api_key", lambda _section=None: key_for("fish-live"))
     return state
 
 
@@ -84,10 +85,15 @@ def vendor(monkeypatch):
         sent["elevenlabs-headers"] = dict(req.header_items())
         return _Resp({"value": "ephemeral-eleven", "expires_at": 1})
 
+    def fish(req, timeout=0):
+        sent["fish-live"] = json.loads(req.data)
+        return _Resp({"token": "ek-fish-ephemeral"})
+
     monkeypatch.setattr(live, "open_credentialed_url", openai)
     monkeypatch.setattr(grok_live, "open_credentialed_url", xai)
     monkeypatch.setattr(gemini_live, "open_credentialed_url", google)
     monkeypatch.setattr(elevenlabs_live, "open_credentialed_url", eleven)
+    monkeypatch.setattr(fish_live, "open_tls_or_loopback_url", fish)
     return sent
 
 
@@ -151,6 +157,8 @@ def test_every_engine_sends_the_shared_delegation_policy(keys, vendor, monkeypat
         "gemini-live": lambda: (body["bidiGenerateContentSetup"]["systemInstruction"]["parts"][0]["text"],
                                 [d["name"] for d in body["bidiGenerateContentSetup"]["tools"][0]["functionDeclarations"]]),
         "elevenlabs-live": lambda: (body["session"]["instructions"], [t["name"] for t in body["session"]["tools"]]),
+        "fish-live": lambda: (result["session_update"]["session"]["instructions"],
+                              [t["name"] for t in result["session_update"]["session"]["tools"]]),
     }[engine]()
     assert LIVE_PERSONA in instructions
     assert tools in (None, _HANDOFF_TOOLS)
@@ -175,6 +183,7 @@ def test_every_engine_stays_conversational_while_hermes_works(keys, vendor, monk
         "grok-live": lambda: result["session_update"]["session"]["instructions"],
         "gemini-live": lambda: body["bidiGenerateContentSetup"]["systemInstruction"]["parts"][0]["text"],
         "elevenlabs-live": lambda: body["session"]["instructions"],
+        "fish-live": lambda: result["session_update"]["session"]["instructions"],
     }[engine]().lower()
     assert "restates it" in sent and "never go silent" in sent
     assert "side questions" in sent and "do not stop, replace or re-send the running task" in sent
@@ -206,6 +215,7 @@ def test_every_engine_speaks_as_one_assistant_and_never_reports_unfinished_work_
         "grok-live": lambda: result["session_update"]["session"]["instructions"],
         "gemini-live": lambda: body["bidiGenerateContentSetup"]["systemInstruction"]["parts"][0]["text"],
         "elevenlabs-live": lambda: body["session"]["instructions"],
+        "fish-live": lambda: result["session_update"]["session"]["instructions"],
     }[engine]().lower()
     assert "one assistant" in sent and "first person" in sent
     assert "steered it" in sent and "never describe the mechanics" in sent
@@ -213,7 +223,8 @@ def test_every_engine_speaks_as_one_assistant_and_never_reports_unfinished_work_
 
 
 @pytest.mark.parametrize("engine, voice", [("gpt-live", "cedar"), ("grok-live", "ara"), ("gemini-live", "Kore"),
-                                           ("elevenlabs-live", "brian")])
+                                           ("elevenlabs-live", "brian"),
+                                           ("fish-live", fish_live.DEFAULT_VOICE)])
 def test_stock_config_dials_each_engine_with_its_default_voice(keys, vendor, monkeypatch, engine, voice):
     from hermes_cli.config_defaults_voice import VOICE_DEFAULTS
 
@@ -229,6 +240,7 @@ def test_stock_config_dials_each_engine_with_its_default_voice(keys, vendor, mon
         "gemini-live": lambda: body["bidiGenerateContentSetup"]["generationConfig"]["speechConfig"]
         ["voiceConfig"]["prebuiltVoiceConfig"]["voiceName"],
         "elevenlabs-live": lambda: body["session"]["audio"]["output"]["voice"],
+        "fish-live": lambda: result["session_update"]["session"]["audio"]["output"]["voice"],
     }[engine]()
     assert sent == voice
 
@@ -250,6 +262,7 @@ def test_voice_instructions_reach_every_engine(keys, vendor, monkeypatch, engine
         "grok-live": lambda: result["session_update"]["session"]["instructions"],
         "gemini-live": lambda: body["bidiGenerateContentSetup"]["systemInstruction"]["parts"][0]["text"],
         "elevenlabs-live": lambda: body["session"]["instructions"],
+        "fish-live": lambda: result["session_update"]["session"]["instructions"],
     }[engine]()
     assert instructions.index("Always reply in Indonesian.") < instructions.index("Speak slowly.")
 
@@ -311,7 +324,7 @@ _KEY_REFUSALS = {
 }
 
 
-@pytest.mark.parametrize("engine", _ENGINES)
+@pytest.mark.parametrize("engine", [e for e in _ENGINES if e != "fish-live"])
 def test_a_rejected_api_key_says_so_with_the_vendors_reason_and_where_to_replace_it(keys, monkeypatch, engine):
     """The call-could-not-start notice for a bad key is a sentence, never the vendor's raw JSON."""
     status, body, vendor_name, reason, env = _KEY_REFUSALS[engine]

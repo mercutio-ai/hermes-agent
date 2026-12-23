@@ -104,9 +104,15 @@ class GrokVoiceSurfaceConfig:
     discord_text_mirror: bool = False  # voice.grok_live.discord_text_mirror
 
 
-def load_surface_config(voice_cfg: Any) -> GrokVoiceSurfaceConfig:
+def load_surface_config(voice_cfg: Any, section_name: str = "grok_live") -> GrokVoiceSurfaceConfig:
+    """Parse a live engine's surface settings from the profile's ``voice`` section.
+
+    ``section_name`` is the engine's config block (``grok_live``; Fish Realtime passes
+    ``fish_live``): both share the same surface keys (``discord``, ``require_wake_name``,
+    ``wake_names``, ``discord_text_mirror``, ``full_duplex``, ``idle_pause_seconds``).
+    """
     voice = voice_cfg if isinstance(voice_cfg, dict) else {}
-    raw_section = voice.get("grok_live")
+    raw_section = voice.get(section_name)
     section: dict = raw_section if isinstance(raw_section, dict) else {}
     names = section.get("wake_names")
     return GrokVoiceSurfaceConfig(
